@@ -30,3 +30,17 @@ func RenameStoredTags(raw []byte, path []string, from, to string) ([]byte, error
 	object[path[0]] = next
 	return json.Marshal(object)
 }
+
+// RenamePendingTags renames from to to in an accepted message's default tags and in its saved first turn's: both
+// supply defaults after recovery, so a group rename reaches them in the same conditional write.
+func RenamePendingTags(from, to string) func(payload, checkpoint []byte) ([]byte, []byte, error) {
+	return func(payload, checkpoint []byte) ([]byte, []byte, error) {
+		var err error
+		payload, err = RenameStoredTags(payload, []string{"Message", "default_tags"}, from, to)
+		if err != nil {
+			return nil, nil, err
+		}
+		checkpoint, err = RenameStoredTags(checkpoint, []string{"turn", "start", "default_tags"}, from, to)
+		return payload, checkpoint, err
+	}
+}

@@ -105,7 +105,7 @@ func TestTodoProjectTools(t *testing.T) {
 	})
 }
 
-// A task_plan task names its project; the todo the task becomes is in it.
+// A task_plan task names its project or inherits its conversation's; the todo the task becomes is in it.
 func TestTaskPlanProject(t *testing.T) {
 	synctest.Test(t, taskPlanProject)
 }
@@ -127,8 +127,8 @@ func taskPlanProject(t *testing.T) {
 		!strings.Contains(err.Error(), "task 1") {
 		t.Fatalf("unknown project: %v", err)
 	}
-	task.Project = "诊断能力"
-	if _, err := s.toolTaskPlan(context.Background(), "conv1", readonlyTaskArgs(t, task)); err != nil {
+	s.archived.projects.Install(map[string]string{"conv1": "诊断能力"}) // none named: the conversation's (#31854)
+	if _, err := s.toolTaskPlan(context.Background(), "conv1", readonlyTaskArgs(t, readonlyTestTask(""))); err != nil {
 		t.Fatal(err)
 	}
 	synctest.Wait()

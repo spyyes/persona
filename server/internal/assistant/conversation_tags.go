@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/convproject"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
+	"github.com/nwverse/persona/server/internal/kb"
 )
 
 type tagsHost struct {
@@ -46,15 +48,7 @@ func (h tagsHost) LegacyGroups(ctx context.Context) []assistantwire.Conversation
 
 // The accepted message and its saved first turn both supply defaults after recovery.
 func (tagsHost) CompareGroupRename(ctx context.Context, st convtags.GroupStore, expected map[string]int64, values map[string]any, from, to string) (map[string]int64, bool, error) {
-	return st.CompareSettingsWithPendingAdmissions(ctx, expected, values, func(payload, checkpoint []byte) ([]byte, []byte, error) {
-		var err error
-		payload, err = convtags.RenameStoredTags(payload, []string{"Message", "default_tags"}, from, to)
-		if err != nil {
-			return nil, nil, err
-		}
-		checkpoint, err = convtags.RenameStoredTags(checkpoint, []string{"turn", "start", "default_tags"}, from, to)
-		return payload, checkpoint, err
-	})
+	return st.CompareSettingsWithPendingAdmissions(ctx, expected, values, convtags.RenamePendingTags(from, to))
 }
 
 // Route from the same private profile the write guards, not an earlier cached route. Live targets guard the deletion
@@ -146,54 +140,53 @@ func (s *Service) setConversationTags(ctx context.Context, machine, id string, t
 // toolConversationTagsSet is the conversation_tags_set MCP tool. It reaches accessible conversations across spaces
 // (with cross-space mutations confirmed via privacy.Decide), replaces the whole tag set after normalization, and
 // records the change as the assistant's.
-func (s *Service) toolConversationTagsSet(ctx context.Context, self string, args json.RawMessage) (string, error) {
+func (s *Service) toolConversationTagsSet(ctx context.Context, self string, args json.RawMessage) (out string, err error) {
 	var a struct {
-		ID   string   `json:"id"`
-		Tags []string `json:"tags"`
+		ID      string          `json:"id"`
+		Tags    []string        `json:"tags"`
+		Project json.RawMessage `json:"project"` // its knowledge-base project (convproject, #31854)
 	}
-	if err := json.Unmarshal(args, &a); err != nil {
-		return "", fmt.Errorf("arguments: %v", err)
+	if err := json.Unmarshal(args, &a); err != nil || a.Tags == nil && a.Project == nil {
+		return "", fmt.Errorf("arguments: give tags, project or both (%v)", err)
 	}
 	c, err := s.accessibleConversation(ctx, self, strings.TrimSpace(a.ID))
 	if err != nil {
 		return "", err
 	}
+	if a.Project != nil {
+		line, err := s.archived.projects.Tool(ctx, convProjectHost{s}, c.MachineID, c.SessionID, a.Project, func(p string) error {
+			return s.confirmCrossSpaceMutation(ctx, self, c, "conversation_tags_set", p, "project of "+conversationName(c, s.settings(ctx).Main), args, "nothing changed")
+		})
+		if err != nil || a.Tags == nil {
+			return line, err
+		}
+		defer func() { out += " " + line }()
+	}
 	name := conversationName(c, s.settings(ctx).Main)
 	var kept []string
-	oneGroup := ""
+	var oneGroup string
 	changed, err := s.tagEditor().ReplaceTags(ctx, c.MachineID, c.SessionID, a.Tags, titleByAssistant, func(next []string, groups []assistantwire.ConversationGroup) error {
-		kept = next
-		// The card names the resolved conversation and shows only the exact tags that this write will save.
-		proposal, err := json.Marshal(struct {
-			ID   string   `json:"id"`
-			Tags []string `json:"tags"`
-		}{c.SessionID, next})
+		kept, oneGroup = next, convtags.OneGroupNote(a.Tags, next, groups)
+		proposal, err := convtags.ToolProposal(c.SessionID, next)
 		if err != nil {
 			return err
-		}
-		if list, err := convtags.NormalizeTags(a.Tags); err == nil && len(list) > len(next) {
-			oneGroup = " A conversation is in one group at a time, so it keeps only the group it moves to: " + convtags.GroupOf(next, groups) + "."
 		}
 		return s.confirmCrossSpaceMutation(ctx, self, c, "conversation_tags_set", strings.Join(next, ", "), "tag "+name, proposal, "nothing changed")
 	})
 	if err != nil {
 		return "", err
 	}
-	switch {
-	case len(kept) == 0:
-		if changed {
-			// i18n-ignore: MCP tool output for the model; 「」 quotes conversation names like the neighboring conversation tools
-			return fmt.Sprintf("Cleared every tag of 「%s」.", name), nil
-		}
-		// i18n-ignore: MCP tool output for the model; 「」 quotes conversation names like the neighboring conversation tools
-		return fmt.Sprintf("「%s」 has no tags already.", name), nil
-	case !changed:
-		// i18n-ignore: MCP tool output for the model; 「」 quotes conversation names like the neighboring conversation tools
-		return fmt.Sprintf("「%s」 already carries exactly these tags: %s.%s", name, strings.Join(kept, ", "), oneGroup), nil
-	case c.SessionID == self:
-		return fmt.Sprintf("Tagged this conversation with: %s.%s", strings.Join(kept, ", "), oneGroup), nil
-	default:
-		// i18n-ignore: MCP tool output for the model; 「」 quotes conversation names like the neighboring conversation tools
-		return fmt.Sprintf("Set the tags of 「%s」 (%s) to: %s.%s", name, c.SessionID, strings.Join(kept, ", "), oneGroup), nil
-	}
+	return convtags.ToolReply(name, c.SessionID, c.SessionID == self, kept, changed, oneGroup), nil
+}
+
+type convProjectHost struct{ s *Service } // convproject's Host
+
+func (h convProjectHost) Store() convproject.Store                     { return h.s.store() }
+func (h convProjectHost) Engine(c context.Context) (*kb.Engine, error) { return h.s.knowledge.Get(c) }
+func (h convProjectHost) Conversation(ctx context.Context, id string) (string, []string, error) {
+	titles, _ := h.s.conversationTitles()
+	tags, _ := h.s.conversationTagsRecords()
+	words := append([]string{titles[id].title}, tags.TagsOf(id)...)
+	machine := h.s.directionMachineNow(ctx, id)
+	return machine, words, h.s.conversationAvailable(ctx, machine, id)
 }
