@@ -386,6 +386,11 @@
       "rationale": "Body of the iOS photo cleanup review sheet (grouped thumbnail grid, full-resolution preview with keep/select toggle, and bottom delete/archive action bar), matching apple/Persona/Views/Rewind/ and apple/Persona/Views/Mail/. The directory holds only the standalone review sheet and its local PhotoKit helpers: deep-link routing (HubPageRouting.swift) and sheet presentation (HubLinkSheet.swift) stay outside it, no file under it carries a protected shell or conversation symbol, and slots.json registers no host under it."
     },
     {
+      "client": "apple",
+      "root": "apple/Persona/Features/QuestionOutline/",
+      "rationale": "Body of the iPhone and iPad question outline (#45454): the outline sheet with its filters, folding groups, row actions and Undo, the add, move, merge and summary-rules forms, the Overview summary card and the slim bar and message mark that open them, matching the Web's web/src/pages/direction-outline/ under the web/src/pages/ root. Everything here is drawn only while Settings › Labs › Question outline (the shared ui_labs.direction_outline choice, off by default) is on. The message menu's Add to Question Outline stays in the governed apple/Persona/Views/Chat/MessageMenu.swift as the hidden-by-default core/message.add-to-outline placement, no file under this directory carries a protected shell or conversation symbol, and slots.json registers no host under it."
+    },
+    {
       "client": "web",
       "root": "web/src/admin/pages/",
       "rationale": "Standalone server-administration sub-app pages (/admin, built separately via build-subapps.mjs); verified independent of main client shell, conversation, and navigation surfaces."
